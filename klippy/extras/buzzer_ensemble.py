@@ -63,7 +63,14 @@ def _track_to_notes(track, ticks_per_beat, tempo, gap=0.08):
             prev_end_tick = tick
     return notes_out
 
-def _load_midi_dual(path, gap=0.08):
+def _get_track_program(track):
+    """Return the first program number in a track, or None if absent."""
+    for msg in track:
+        if msg.type == 'program_change':
+            return msg.program
+    return None
+
+def _load_midi_dual(path, gap=0.08, melody_program=None, bass_program=None):
     try:
         import mido
     except ImportError:
@@ -71,22 +78,44 @@ def _load_midi_dual(path, gap=0.08):
             "mido not installed. Run: ~/klippy-env/bin/pip install mido")
     mid   = mido.MidiFile(path)
     tempo = _get_midi_tempo(mid)
+
+    # Build scored list: (note_count, avg_pitch, program, track)
     scored = []
     for track in mid.tracks:
         notes = [m.note for m in track if m.type == 'note_on' and m.velocity > 0]
         if notes:
-            scored.append((len(notes), sum(notes) / len(notes), track))
+            program = _get_track_program(track)
+            scored.append((len(notes), sum(notes) / len(notes), program, track))
+
     if not scored:
         raise RuntimeError("No note events found in MIDI file")
-    scored.sort(key=lambda x: x[0], reverse=True)
-    top = scored[:2]
-    if len(top) == 1:
-        melody_track, bass_track = top[0][2], None
+
+    if melody_program is not None or bass_program is not None:
+        # Select tracks by MIDI program number
+        def find_track(prog):
+            matches = [t for (_, _, p, t) in scored if p == prog]
+            if not matches:
+                available = sorted(set(p for (_, _, p, _) in scored))
+                raise RuntimeError(
+                    "No track with program %d. Available programs: %s"
+                    % (prog, available))
+            return matches[0]
+        melody_track = find_track(melody_program) if melody_program is not None \
+                       else scored[0][3]
+        bass_track   = find_track(bass_program)   if bass_program   is not None \
+                       else None
     else:
-        if top[0][1] >= top[1][1]:
-            melody_track, bass_track = top[0][2], top[1][2]
+        # Heuristic: top 2 by note count, assign by average pitch
+        scored.sort(key=lambda x: x[0], reverse=True)
+        top = scored[:2]
+        if len(top) == 1:
+            melody_track, bass_track = top[0][3], None
         else:
-            melody_track, bass_track = top[1][2], top[0][2]
+            if top[0][1] >= top[1][1]:
+                melody_track, bass_track = top[0][3], top[1][3]
+            else:
+                melody_track, bass_track = top[1][3], top[0][3]
+
     melody_notes = _track_to_notes(melody_track, mid.ticks_per_beat, tempo, gap)
     bass_notes   = _track_to_notes(bass_track,   mid.ticks_per_beat, tempo, gap) \
                    if bass_track else []
@@ -106,14 +135,18 @@ class BuzzerEnsemble:
 
         song_dir = config.get("song_dir",
                               os.path.expanduser("~/printer_data/config/songs"))
-        self._song_dir   = os.path.expanduser(song_dir)
-        self._midi_songs = {}
+        self._song_dir        = os.path.expanduser(song_dir)
+        self._melody_program  = config.getint("melody_program", None,
+                                              minval=0, maxval=127)
+        self._bass_program    = config.getint("bass_program",   None,
+                                              minval=0, maxval=127)
+        self._midi_paths = {}
         self._stop_event = threading.Event()
         self._load_midi_songs()
 
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('PLAY_MIDI', self.cmd_PLAY_MIDI,
-            desc="PLAY_MIDI SONG=<name>")
+            desc="PLAY_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N] [MIRROR=1]")
         gcode.register_command('STOP_MIDI', self.cmd_STOP_MIDI,
             desc="Stop MIDI playback")
         gcode.register_command('LIST_MIDI', self.cmd_LIST_MIDI,
@@ -128,22 +161,30 @@ class BuzzerEnsemble:
         for fname in os.listdir(self._song_dir):
             if fname.lower().endswith(('.mid', '.midi')):
                 name = os.path.splitext(fname)[0].lower().replace(' ', '_')
-                path = os.path.join(self._song_dir, fname)
-                def make_loader(p):
-                    def loader():
-                        return _load_midi_dual(p)
-                    return loader
-                self._midi_songs[name] = make_loader(path)
+                self._midi_paths[name] = os.path.join(self._song_dir, fname)
                 logging.info("BUZZER_ENSEMBLE: registered '%s'", name)
+
+    def _load(self, name, melody_program, bass_program):
+        return _load_midi_dual(self._midi_paths[name],
+                               melody_program=melody_program,
+                               bass_program=bass_program)
+
+    def _resolve_programs(self, gcmd):
+        """Return (melody_program, bass_program) from command args or config."""
+        mp = gcmd.get_int('MELODY_PROG', -1, minval=-1, maxval=127)
+        bp = gcmd.get_int('BASS_PROG',   -1, minval=-1, maxval=127)
+        return (mp if mp >= 0 else self._melody_program,
+                bp if bp >= 0 else self._bass_program)
 
     def cmd_PLAY_MIDI(self, gcmd):
         name   = gcmd.get('SONG', '').lower()
         mirror = gcmd.get_int('MIRROR', 0, minval=0, maxval=1)
-        if name not in self._midi_songs:
+        if name not in self._midi_paths:
             raise gcmd.error(
                 "Unknown MIDI song '%s'. Use LIST_MIDI." % name)
 
-        melody_notes, bass_notes = self._midi_songs[name]()
+        melody_program, bass_program = self._resolve_programs(gcmd)
+        melody_notes, bass_notes = self._load(name, melody_program, bass_program)
 
         self._stop_event.set()
         self._melody.stop()
@@ -181,16 +222,17 @@ class BuzzerEnsemble:
         gcmd.respond_info("Stopped")
 
     def cmd_LIST_MIDI(self, gcmd):
-        if self._midi_songs:
-            gcmd.respond_info("MIDI songs: " + ", ".join(sorted(self._midi_songs)))
+        if self._midi_paths:
+            gcmd.respond_info("MIDI songs: " + ", ".join(sorted(self._midi_paths)))
         else:
             gcmd.respond_info("No MIDI files found in %s" % self._song_dir)
 
     def cmd_DEBUG_MIDI(self, gcmd):
         name = gcmd.get('SONG', '').lower()
-        if name not in self._midi_songs:
+        if name not in self._midi_paths:
             raise gcmd.error("Unknown song '%s'" % name)
-        melody_notes, bass_notes = self._midi_songs[name]()
+        melody_program, bass_program = self._resolve_programs(gcmd)
+        melody_notes, bass_notes = self._load(name, melody_program, bass_program)
         def fmt(notes):
             lines = []
             for (freq, play_ms, rest_ms) in notes[:10]:
