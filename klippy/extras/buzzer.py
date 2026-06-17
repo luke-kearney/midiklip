@@ -382,6 +382,8 @@ class BuzzerPin:
                 logging.info("BUZZER %s: waiting at barrier", self._oid)
                 barrier.wait()
                 logging.info("BUZZER %s: barrier released, starting %d notes", self._oid, len(notes))
+            start_time = time.monotonic()
+            cursor_ms  = 0.0
             for i, (freq, play_ms, rest_ms) in enumerate(notes):
                 if stop_event.is_set():
                     logging.info("BUZZER %s: stop_event set at note %d", self._oid, i)
@@ -389,11 +391,17 @@ class BuzzerPin:
                 if i < 3:
                     logging.info("BUZZER %s: note %d freq=%.0f play=%.0f", self._oid, i, freq, play_ms)
                 self.set_note(freq)
-                time.sleep(play_ms / 1000.0)
+                cursor_ms += play_ms
+                sleep_for = start_time + cursor_ms / 1000.0 - time.monotonic()
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
                 if freq > 0:
                     self.silence()
+                cursor_ms += rest_ms
                 if rest_ms > 0 and not stop_event.is_set():
-                    time.sleep(rest_ms / 1000.0)
+                    sleep_for = start_time + cursor_ms / 1000.0 - time.monotonic()
+                    if sleep_for > 0:
+                        time.sleep(sleep_for)
             self.silence()
             logging.info("BUZZER %s: finished", self._oid)
         except Exception as e:

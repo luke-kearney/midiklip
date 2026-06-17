@@ -158,8 +158,9 @@ class BuzzerEnsemble:
                                               minval=0, maxval=127)
         self._bass_program    = config.getint("bass_program",   None,
                                               minval=0, maxval=127)
-        self._midi_paths = {}
-        self._stop_event = threading.Event()
+        self._midi_paths  = {}
+        self._stop_event  = threading.Event()
+        self._dual_thread = None
         self._load_midi_songs()
 
         gcode = self.printer.lookup_object('gcode')
@@ -245,26 +246,59 @@ class BuzzerEnsemble:
         time.sleep(0.05)
         self._stop_event.clear()
 
-        if self._bass and mirror:
-            barrier = threading.Barrier(2)
-            self._melody.start_thread(melody_notes, self._stop_event, barrier)
-            self._bass.start_thread(melody_notes,   self._stop_event, barrier)
-            gcmd.respond_info(
-                "Playing: %s  (mirrored, %d notes)"
-                % (name, len(melody_notes)))
-        elif self._bass and bass_notes:
-            barrier = threading.Barrier(2)
-            self._melody.start_thread(melody_notes, self._stop_event, barrier)
-            self._bass.start_thread(bass_notes,     self._stop_event, barrier)
-            gcmd.respond_info(
-                "Playing: %s  (melody %d, bass %d notes)"
-                % (name, len(melody_notes), len(bass_notes)))
+        if self._bass and (mirror or bass_notes):
+            b_notes = melody_notes if mirror else bass_notes
+            self._start_dual_thread(melody_notes, b_notes)
+            if mirror:
+                gcmd.respond_info("Playing: %s  (mirrored, %d notes)"
+                                  % (name, len(melody_notes)))
+            else:
+                gcmd.respond_info("Playing: %s  (melody %d, bass %d notes)"
+                                  % (name, len(melody_notes), len(bass_notes)))
         else:
-            # Single buzzer — just play melody
             self._melody.start_thread(melody_notes, self._stop_event)
-            gcmd.respond_info(
-                "Playing: %s  (%d notes, single buzzer)"
-                % (name, len(melody_notes)))
+            gcmd.respond_info("Playing: %s  (%d notes, single buzzer)"
+                              % (name, len(melody_notes)))
+
+    def _start_dual_thread(self, melody_notes, bass_notes):
+        self._stop_event.set()
+        if self._dual_thread and self._dual_thread.is_alive():
+            self._dual_thread.join(timeout=1.0)
+        self._stop_event.clear()
+        self._dual_thread = threading.Thread(
+            target=self._play_dual,
+            args=(melody_notes, bass_notes),
+            daemon=True)
+        self._dual_thread.start()
+
+    def _play_dual(self, melody_notes, bass_notes):
+        # Build a merged event list: (abs_ms, pin, freq, 'on'|'off')
+        events = []
+        for pin, notes in ((self._melody, melody_notes), (self._bass, bass_notes)):
+            t = 0.0
+            for (freq, play_ms, rest_ms) in notes:
+                events.append((t, pin, freq))
+                t += play_ms
+                events.append((t, pin, 0))
+                t += rest_ms
+        events.sort(key=lambda x: x[0])
+        try:
+            start = time.monotonic()
+            for (t_ms, pin, freq) in events:
+                if self._stop_event.is_set():
+                    break
+                sleep_for = start + t_ms / 1000.0 - time.monotonic()
+                if sleep_for > 0:
+                    time.sleep(sleep_for)
+                if freq > 0:
+                    pin.set_note(freq)
+                else:
+                    pin.silence()
+        except Exception as e:
+            logging.exception("BUZZER_ENSEMBLE: exception in dual playback: %s", e)
+        finally:
+            self._melody.silence()
+            self._bass.silence()
 
     def cmd_STOP_MIDI(self, gcmd):
         self._stop_event.set()
