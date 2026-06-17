@@ -63,21 +63,35 @@ def _track_to_notes(track, ticks_per_beat, tempo, gap=0.08):
             events.append((abs_tick, msg.note, 'on', current_tempo))
         elif msg.type == 'note_off' or (msg.type == 'note_on' and msg.velocity == 0):
             events.append((abs_tick, msg.note, 'off', current_tempo))
-    notes_out = []
-    active = {}
-    prev_end_tick = 0
-    for (tick, note, etype, cur_tempo) in events:
+    # Replay events tracking the highest (dominant) active note at each moment.
+    # Emit a segment whenever the dominant note changes.
+    active    = set()
+    segments  = []   # (start_tick, end_tick, note_or_None)
+    seg_start = 0
+    seg_note  = None
+
+    for (tick, note, etype, _cur_tempo) in events:
         if etype == 'on':
-            active[note] = (tick, cur_tempo)
-        elif etype == 'off' and note in active:
-            start_tick, _ = active.pop(note)
-            if start_tick > prev_end_tick:
-                notes_out.append((0, ticks_to_ms(start_tick - prev_end_tick), 0))
-            dur_ms = ticks_to_ms(tick - start_tick)
-            if dur_ms > 5:
-                notes_out.append((_midi_note_to_hz(note),
-                                  dur_ms * (1.0 - gap), dur_ms * gap))
-            prev_end_tick = tick
+            active.add(note)
+        else:
+            active.discard(note)
+        new_dominant = max(active) if active else None
+        if new_dominant != seg_note:
+            if tick > seg_start:
+                segments.append((seg_start, tick, seg_note))
+            seg_start = tick
+            seg_note  = new_dominant
+
+    notes_out = []
+    for (start, end, note) in segments:
+        dur_ms = ticks_to_ms(end - start)
+        if dur_ms <= 5:
+            continue
+        if note is None:
+            notes_out.append((0, dur_ms, 0))
+        else:
+            notes_out.append((_midi_note_to_hz(note),
+                              dur_ms * (1.0 - gap), dur_ms * gap))
     return notes_out
 
 def _get_track_program(track):
