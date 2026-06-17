@@ -92,18 +92,19 @@ def _load_midi_dual(path, gap=0.08, melody_program=None, bass_program=None):
 
     if melody_program is not None or bass_program is not None:
         # Select tracks by MIDI program number
-        def find_track(prog):
+        def find_track(prog, fallback):
             matches = [t for (_, _, p, t) in scored if p == prog]
-            if not matches:
-                available = sorted(set(p for (_, _, p, _) in scored))
-                raise RuntimeError(
-                    "No track with program %d. Available programs: %s"
-                    % (prog, available))
-            return matches[0]
-        melody_track = find_track(melody_program) if melody_program is not None \
-                       else scored[0][3]
-        bass_track   = find_track(bass_program)   if bass_program   is not None \
-                       else None
+            if matches:
+                return matches[0]
+            available = sorted(set(p for (_, _, p, _) in scored))
+            logging.warning("BUZZER_ENSEMBLE: program %d not found, "
+                            "falling back to program %s", prog, available)
+            return fallback
+        heuristic_top = sorted(scored, key=lambda x: x[0], reverse=True)
+        melody_track = find_track(melody_program, heuristic_top[0][3]) \
+                       if melody_program is not None else heuristic_top[0][3]
+        bass_track   = find_track(bass_program, heuristic_top[1][3] if len(heuristic_top) > 1 else None) \
+                       if bass_program   is not None else None
     else:
         # Heuristic: top 2 by note count, assign by average pitch
         scored.sort(key=lambda x: x[0], reverse=True)
@@ -153,6 +154,8 @@ class BuzzerEnsemble:
             desc="List available MIDI songs")
         gcode.register_command('DEBUG_MIDI', self.cmd_DEBUG_MIDI,
             desc="DEBUG_MIDI SONG=<name> — dump first 10 notes of each track")
+        gcode.register_command('RELOAD_SONGS', self.cmd_RELOAD_SONGS,
+            desc="Rescan song_dir for new MIDI files")
 
     def _load_midi_songs(self):
         if not os.path.isdir(self._song_dir):
@@ -163,6 +166,12 @@ class BuzzerEnsemble:
                 name = os.path.splitext(fname)[0].lower().replace(' ', '_')
                 self._midi_paths[name] = os.path.join(self._song_dir, fname)
                 logging.info("BUZZER_ENSEMBLE: registered '%s'", name)
+
+    def cmd_RELOAD_SONGS(self, gcmd):
+        self._midi_paths.clear()
+        self._load_midi_songs()
+        gcmd.respond_info("Songs reloaded: %s"
+                          % ", ".join(sorted(self._midi_paths)) or "(none)")
 
     def _load(self, name, melody_program, bass_program):
         return _load_midi_dual(self._midi_paths[name],
