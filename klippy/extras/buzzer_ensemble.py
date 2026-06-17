@@ -22,6 +22,23 @@ import time
 import logging
 import os
 
+NOTE_FREQS = {
+    "R":    0,
+    "E2":  82,  "F2":  87,  "FS2": 93,  "G2":  98,  "GS2": 104,
+    "A2":  110, "AS2": 117, "B2":  123,
+    "C3":  131, "CS3": 139, "D3":  147, "DS3": 156, "E3":  165,
+    "F3":  175, "FS3": 185, "G3":  196, "GS3": 208, "A3":  220,
+    "AS3": 233, "B3":  247,
+    "C4":  262, "CS4": 277, "D4":  294, "DS4": 311, "E4":  330,
+    "F4":  349, "FS4": 370, "G4":  392, "GS4": 415, "A4":  440,
+    "AS4": 466, "B4":  494,
+    "C5":  523, "CS5": 554, "D5":  587, "DS5": 622, "E5":  659,
+    "F5":  698, "FS5": 740, "G5":  784, "GS5": 831, "A5":  880,
+    "AS5": 932, "B5":  988,
+    "C6": 1047, "CS6":1109, "D6": 1175, "DS6":1245, "E6": 1319,
+    "F6": 1397, "FS6":1480, "G6": 1568, "GS6":1661, "A6": 1760,
+}
+
 def _midi_note_to_hz(note):
     return 440.0 * (2.0 ** ((note - 69) / 12.0))
 
@@ -147,7 +164,7 @@ class BuzzerEnsemble:
 
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('PLAY_MIDI', self.cmd_PLAY_MIDI,
-            desc="PLAY_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N] [MIRROR=1]")
+            desc="PLAY_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N] [MIRROR=1] [VOLUME=0.5]")
         gcode.register_command('STOP_MIDI', self.cmd_STOP_MIDI,
             desc="Stop MIDI playback")
         gcode.register_command('LIST_MIDI', self.cmd_LIST_MIDI,
@@ -156,6 +173,8 @@ class BuzzerEnsemble:
             desc="DEBUG_MIDI SONG=<name> — dump first 10 notes of each track")
         gcode.register_command('RELOAD_SONGS', self.cmd_RELOAD_SONGS,
             desc="Rescan song_dir for new MIDI files")
+        gcode.register_command('PLAY_NOTE', self.cmd_PLAY_NOTE,
+            desc="PLAY_NOTE NOTE=A4 [BUZZER=melody|bass] [DUR=200]")
 
     def _load_midi_songs(self):
         if not os.path.isdir(self._song_dir):
@@ -173,6 +192,24 @@ class BuzzerEnsemble:
         gcmd.respond_info("Songs reloaded: %s"
                           % ", ".join(sorted(self._midi_paths)) or "(none)")
 
+    def cmd_PLAY_NOTE(self, gcmd):
+        note   = gcmd.get('NOTE', '').upper().replace('#', 'S')
+        buzzer = gcmd.get('BUZZER', 'melody').lower()
+        dur    = gcmd.get_int('DUR', 200, minval=1, maxval=10000)
+        if note not in NOTE_FREQS:
+            raise gcmd.error(
+                "Unknown note '%s'. Use format like A4, CS3, DS5. "
+                "Sharps: use S (CS4) not # (C#4)." % note)
+        if buzzer == 'bass':
+            pin = self._bass
+            if pin is None:
+                raise gcmd.error("No bass buzzer configured")
+        else:
+            pin = self._melody
+        freq = NOTE_FREQS[note]
+        gap  = 0.08
+        pin.start_thread([(freq, dur * (1.0 - gap), dur * gap)])
+
     def _load(self, name, melody_program, bass_program):
         return _load_midi_dual(self._midi_paths[name],
                                melody_program=melody_program,
@@ -188,9 +225,15 @@ class BuzzerEnsemble:
     def cmd_PLAY_MIDI(self, gcmd):
         name   = gcmd.get('SONG', '').lower()
         mirror = gcmd.get_int('MIRROR', 0, minval=0, maxval=1)
+        volume = gcmd.get_float('VOLUME', None, minval=0.01, maxval=0.5)
         if name not in self._midi_paths:
             raise gcmd.error(
                 "Unknown MIDI song '%s'. Use LIST_MIDI." % name)
+
+        if volume is not None:
+            self._melody._volume = volume
+            if self._bass:
+                self._bass._volume = volume
 
         melody_program, bass_program = self._resolve_programs(gcmd)
         melody_notes, bass_notes = self._load(name, melody_program, bass_program)
