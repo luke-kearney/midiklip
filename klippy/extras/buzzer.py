@@ -294,6 +294,7 @@ class BuzzerPin:
 
         self._stop_event = threading.Event()
         self._thread     = None
+        self._last_queue_send_time = 0.0
 
         self._songs = dict(SONGS)
         song_dir = config.get("song_dir",
@@ -357,8 +358,14 @@ class BuzzerPin:
         if freq > 0:
             cycle_ticks = int(self._mcu_freq / freq)
             on_ticks    = int(cycle_ticks * self._volume)
+            # set_digital_out_pwm_cycle fails if a queue_digital_out is still
+            # pending on the MCU (clock offset is 10ms), so wait out the gap.
+            elapsed = time.monotonic() - self._last_queue_send_time
+            if elapsed < 0.011:
+                time.sleep(0.011 - elapsed)
             self._set_cycle_cmd.send([self._oid, cycle_ticks])
             self._queue_out_cmd.send([self._oid, self._get_clock(), on_ticks])
+            self._last_queue_send_time = time.monotonic()
         else:
             self.silence()
 
@@ -366,6 +373,7 @@ class BuzzerPin:
         if self._queue_out_cmd is None:
             return
         self._queue_out_cmd.send([self._oid, self._get_clock(), 0])
+        self._last_queue_send_time = time.monotonic()
 
     def play_notes(self, notes, stop_event, barrier=None):
         """Play note list. Optional barrier for synchronized start."""
