@@ -137,17 +137,13 @@ class BuzzerEnsemble:
                 logging.info("BUZZER_ENSEMBLE: registered '%s'", name)
 
     def cmd_PLAY_MIDI(self, gcmd):
-        name = gcmd.get('SONG', '').lower()
+        name   = gcmd.get('SONG', '').lower()
+        mirror = gcmd.get_int('MIRROR', 0, minval=0, maxval=1)
         if name not in self._midi_songs:
             raise gcmd.error(
                 "Unknown MIDI song '%s'. Use LIST_MIDI." % name)
 
         melody_notes, bass_notes = self._midi_songs[name]()
-        logging.info("ENSEMBLE: melody=%d notes, bass=%d notes, self._bass=%s",
-                     len(melody_notes), len(bass_notes), self._bass)
-        logging.info("ENSEMBLE: melody pin=%s bass pin=%s",
-                     getattr(self._melody, '_pin_name', '?'),
-                     getattr(self._bass, '_pin_name', '?') if self._bass else 'None')
 
         self._stop_event.set()
         self._melody.stop()
@@ -156,7 +152,14 @@ class BuzzerEnsemble:
         time.sleep(0.05)
         self._stop_event.clear()
 
-        if self._bass and bass_notes:
+        if self._bass and mirror:
+            barrier = threading.Barrier(2)
+            self._melody.start_thread(melody_notes, self._stop_event, barrier)
+            self._bass.start_thread(melody_notes,   self._stop_event, barrier)
+            gcmd.respond_info(
+                "Playing: %s  (mirrored, %d notes)"
+                % (name, len(melody_notes)))
+        elif self._bass and bass_notes:
             barrier = threading.Barrier(2)
             self._melody.start_thread(melody_notes, self._stop_event, barrier)
             self._bass.start_thread(bass_notes,     self._stop_event, barrier)
