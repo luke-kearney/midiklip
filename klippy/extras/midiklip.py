@@ -1,14 +1,14 @@
-# buzzer_ensemble.py - Klipper extra for dual buzzer MIDI ensemble
-# Place in ~/klipper/klippy/extras/buzzer_ensemble.py
+# midiklip.py - Klipper extra for dual buzzer MIDI ensemble
+# Place in ~/klipper/klippy/extras/midiklip.py
 #
 # Config (dual buzzer):
-#   [buzzer_ensemble]
+#   [midiklip]
 #   melody: melody
 #   bass: bass          # optional — omit if only one buzzer
 #   #song_dir: ~/printer_data/config/songs
 #
 # Config (single buzzer):
-#   [buzzer_ensemble]
+#   [midiklip]
 #   melody: melody
 #   #song_dir: ~/printer_data/config/songs
 #
@@ -128,7 +128,7 @@ def _load_midi_dual(path, gap=0.08, melody_program=None, bass_program=None):
             if matches:
                 return matches[0]
             available = sorted(set(p for (_, _, p, _) in scored))
-            logging.warning("BUZZER_ENSEMBLE: program %d not found, "
+            logging.warning("MIDIKLIP: program %d not found, "
                             "falling back to program %s", prog, available)
             return fallback
         heuristic_top = sorted(scored, key=lambda x: x[0], reverse=True)
@@ -151,11 +151,11 @@ def _load_midi_dual(path, gap=0.08, melody_program=None, bass_program=None):
     melody_notes = _track_to_notes(melody_track, mid.ticks_per_beat, tempo, gap)
     bass_notes   = _track_to_notes(bass_track,   mid.ticks_per_beat, tempo, gap) \
                    if bass_track else []
-    logging.info("BUZZER_ENSEMBLE: melody %d notes, bass %d notes",
+    logging.info("MIDIKLIP: melody %d notes, bass %d notes",
                  len(melody_notes), len(bass_notes))
     return melody_notes, bass_notes
 
-class BuzzerEnsemble:
+class Midiklip:
     def __init__(self, config):
         self.printer = config.get_printer()
         melody_name  = config.get('melody')
@@ -201,13 +201,13 @@ class BuzzerEnsemble:
 
     def _load_midi_songs(self):
         if not os.path.isdir(self._song_dir):
-            logging.info("BUZZER_ENSEMBLE: song_dir %s not found", self._song_dir)
+            logging.info("MIDIKLIP: song_dir %s not found", self._song_dir)
             return
         for fname in os.listdir(self._song_dir):
             if fname.lower().endswith(('.mid', '.midi')):
                 name = os.path.splitext(fname)[0].lower().replace(' ', '_')
                 self._midi_paths[name] = os.path.join(self._song_dir, fname)
-                logging.info("BUZZER_ENSEMBLE: registered '%s'", name)
+                logging.info("MIDIKLIP: registered '%s'", name)
 
     def cmd_RELOAD_SONGS(self, gcmd):
         self._midi_paths.clear()
@@ -325,7 +325,7 @@ class BuzzerEnsemble:
                 else:
                     pin.silence()
         except Exception as e:
-            logging.exception("BUZZER_ENSEMBLE: exception in dual playback: %s", e)
+            logging.exception("MIDIKLIP: exception in dual playback: %s", e)
         finally:
             self._melody.silence()
             self._bass.silence()
@@ -363,4 +363,4 @@ class BuzzerEnsemble:
         )
 
 def load_config(config):
-    return BuzzerEnsemble(config)
+    return Midiklip(config)

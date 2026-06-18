@@ -14,7 +14,7 @@ Connect one or two passive piezo buzzers to free GPIO pins on your printer MCU. 
 
 ```bash
 cp klippy/extras/buzzer.py ~/klipper/klippy/extras/
-cp klippy/extras/buzzer_ensemble.py ~/klipper/klippy/extras/
+cp klippy/extras/midiklip.py ~/klipper/klippy/extras/
 ~/klippy-env/bin/pip install mido
 ```
 
@@ -44,7 +44,7 @@ volume: 0.1
 pin: PB14
 volume: 0.1
 
-[buzzer_ensemble]
+[midiklip]
 melody: melody
 bass: bass
 song_dir: ~/printer_data/config/songs

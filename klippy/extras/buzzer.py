@@ -7,14 +7,14 @@
 #   #volume: 0.5
 #   #song_dir: ~/printer_data/config/songs
 #
-# Dual buzzer config:
+# Dual buzzer config (pair with midiklip.py for ensemble playback):
 #   [buzzer melody]
 #   pin: PB13
 #
 #   [buzzer bass]
 #   pin: PB14
 #
-#   [buzzer_ensemble]
+#   [midiklip]
 #   melody: melody
 #   bass: bass
 #   #song_dir: ~/printer_data/config/songs
@@ -220,56 +220,6 @@ def _load_midi_single(path, gap=0.08):
 
     return _track_to_notes(best_track, mid.ticks_per_beat, tempo, gap)
 
-def _load_midi_dual(path, gap=0.08):
-    """
-    Load MIDI, pick two busiest tracks.
-    Returns (melody_notes, bass_notes).
-    Higher average pitch = melody, lower = bass.
-    If only one track has notes, bass gets an empty list.
-    """
-    try:
-        import mido
-    except ImportError:
-        raise RuntimeError(
-            "mido not installed. Run: ~/klippy-env/bin/pip install mido")
-
-    mid   = mido.MidiFile(path)
-    tempo = _get_midi_tempo(mid)
-
-    # Score tracks by note count
-    scored = []
-    for track in mid.tracks:
-        notes = [m.note for m in track if m.type == 'note_on' and m.velocity > 0]
-        if notes:
-            avg_pitch = sum(notes) / len(notes)
-            scored.append((len(notes), avg_pitch, track))
-
-    if not scored:
-        raise RuntimeError("No note events found in MIDI file")
-
-    # Sort by note count descending, take top 2
-    scored.sort(key=lambda x: x[0], reverse=True)
-    top = scored[:2]
-
-    if len(top) == 1:
-        # Only one track — melody gets it, bass is empty
-        melody_track = top[0][2]
-        bass_track   = None
-    else:
-        # Assign by average pitch: higher = melody, lower = bass
-        if top[0][1] >= top[1][1]:
-            melody_track, bass_track = top[0][2], top[1][2]
-        else:
-            melody_track, bass_track = top[1][2], top[0][2]
-
-    melody_notes = _track_to_notes(melody_track, mid.ticks_per_beat, tempo, gap)
-    bass_notes   = _track_to_notes(bass_track,   mid.ticks_per_beat, tempo, gap) \
-                   if bass_track else []
-
-    logging.info("BUZZER: MIDI dual load — melody %d notes, bass %d notes",
-                 len(melody_notes), len(bass_notes))
-    return melody_notes, bass_notes
-
 # ---------------------------------------------------------------------------
 # BuzzerPin — low-level pin driver (one per physical buzzer)
 # ---------------------------------------------------------------------------
@@ -461,88 +411,6 @@ class BuzzerPin:
         gcmd.respond_info(msg)
 
 # ---------------------------------------------------------------------------
-# BuzzerEnsemble — coordinates two BuzzerPin instances for dual MIDI playback
-# ---------------------------------------------------------------------------
-
-class BuzzerEnsemble:
-    def __init__(self, config):
-        self.printer  = config.get_printer()
-        melody_name   = config.get('melody')
-        bass_name     = config.get('bass')
-
-        self._melody  = self.printer.lookup_object('buzzer ' + melody_name)
-        self._bass    = self.printer.lookup_object('buzzer ' + bass_name)
-
-        song_dir = config.get("song_dir",
-                              os.path.expanduser("~/printer_data/config/songs"))
-        self._song_dir = os.path.expanduser(song_dir)
-        self._midi_songs = {}
-        self._load_midi_songs()
-
-        self._stop_event = threading.Event()
-
-        gcode = self.printer.lookup_object('gcode')
-        gcode.register_command('PLAY_MIDI', self.cmd_PLAY_MIDI,
-            desc="PLAY_MIDI SONG=<name>  play MIDI on both buzzers")
-        gcode.register_command('STOP_MIDI', self.cmd_STOP_MIDI,
-            desc="Stop MIDI playback on both buzzers")
-        gcode.register_command('LIST_MIDI', self.cmd_LIST_MIDI,
-            desc="List available MIDI songs for ensemble playback")
-
-    def _load_midi_songs(self):
-        if not os.path.isdir(self._song_dir):
-            logging.info("BUZZER_ENSEMBLE: song_dir %s not found", self._song_dir)
-            return
-        for fname in os.listdir(self._song_dir):
-            if fname.lower().endswith(('.mid', '.midi')):
-                name = os.path.splitext(fname)[0].lower().replace(' ', '_')
-                path = os.path.join(self._song_dir, fname)
-                def make_loader(p):
-                    def loader():
-                        return _load_midi_dual(p)
-                    return loader
-                self._midi_songs[name] = make_loader(path)
-                logging.info("BUZZER_ENSEMBLE: registered '%s'", name)
-
-    def cmd_PLAY_MIDI(self, gcmd):
-        name = gcmd.get('SONG', '').lower()
-        if name not in self._midi_songs:
-            raise gcmd.error(
-                "Unknown MIDI song '%s'. Use LIST_MIDI." % name)
-
-        melody_notes, bass_notes = self._midi_songs[name]()
-
-        # Stop anything currently playing
-        self._stop_event.set()
-        self._melody.stop()
-        self._bass.stop()
-        time.sleep(0.05)
-        self._stop_event.clear()
-
-        # Barrier ensures both threads start simultaneously
-        barrier = threading.Barrier(2)
-
-        self._melody.start_thread(melody_notes, self._stop_event, barrier)
-        self._bass.start_thread(bass_notes,   self._stop_event, barrier)
-
-        gcmd.respond_info(
-            "Playing MIDI: %s  (melody %d notes, bass %d notes)"
-            % (name, len(melody_notes), len(bass_notes)))
-
-    def cmd_STOP_MIDI(self, gcmd):
-        self._stop_event.set()
-        self._melody.stop()
-        self._bass.stop()
-        gcmd.respond_info("MIDI stopped")
-
-    def cmd_LIST_MIDI(self, gcmd):
-        if self._midi_songs:
-            gcmd.respond_info("MIDI songs: " + ", ".join(sorted(self._midi_songs)))
-        else:
-            gcmd.respond_info(
-                "No MIDI files found in %s" % self._song_dir)
-
-# ---------------------------------------------------------------------------
 # Klipper load hooks
 # ---------------------------------------------------------------------------
 
@@ -551,6 +419,3 @@ def load_config(config):
 
 def load_config_prefix(config):
     return BuzzerPin(config)
-
-def load_config_ensemble(config):
-    return BuzzerEnsemble(config)
