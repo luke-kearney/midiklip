@@ -20,6 +20,22 @@ cp klippy/extras/midiklip.py ~/klipper/klippy/extras/
 
 Add config to `printer.cfg` and restart Klipper.
 
+### v2 (experimental, alongside)
+
+`buzzer2.py` / `midiklip2.py` are an alongside variant using a rolling
+lookahead scheduler instead of per-note real-time pacing — meant to fix
+fast (8th/16th note) playback breaking when `schedule_offset` is raised
+to survive host CPU load. They use distinct `_V2`-suffixed commands and
+`[buzzer2 ...]` / `[midiklip2]` config sections, so both versions can be
+installed and tested side by side without colliding. See the header
+comment in `buzzer2.py` for the tradeoffs (more MCU commands, and
+`STOP_MIDI_V2` latency bounded by the `window` setting instead of instant).
+
+```bash
+cp klippy/extras/buzzer2.py ~/klipper/klippy/extras/
+cp klippy/extras/midiklip2.py ~/klipper/klippy/extras/
+```
+
 ---
 
 ## Configuration
@@ -31,11 +47,21 @@ Add config to `printer.cfg` and restart Klipper.
 pin: PB13
 volume: 0.5          # 0.01–0.5
 song_dir: ~/printer_data/config/songs
-schedule_offset: 0.03 # MCU clock scheduling buffer in seconds (default 0.03)
+schedule_offset_idle: 0.01      # used when no print is running
+schedule_offset_printing: 0.03  # used while print_stats reports "printing"
+#schedule_offset: 0.03          # uncomment to force one fixed value always
 ```
 
-`schedule_offset` controls how far in the future each note's MCU command is
-scheduled. If you see `MCU 'mcu' shutdown: Timer too close` while playing a
+`schedule_offset_*` controls how far in the future each note's MCU command
+is scheduled. By default this is dynamic — Klipper's `print_stats.state` is
+checked on every note, so a buzzer uses the smaller `schedule_offset_idle`
+margin (faster notes) when you're testing songs at the console with nothing
+printing, and the larger `schedule_offset_printing` margin (more resilient
+to host CPU jitter from active print motion) once a print starts. Set
+`schedule_offset` explicitly to disable this and use one fixed value at all
+times (matches the old behavior).
+
+If you see `MCU 'mcu' shutdown: Timer too close` while playing a
 song, the host was too slow getting a command to the MCU before its
 scheduled time — raise this value (try 0.05–0.1) to give more buffer.
 

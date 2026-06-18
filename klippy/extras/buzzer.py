@@ -6,8 +6,15 @@
 #   pin: PB13
 #   #volume: 0.5
 #   #song_dir: ~/printer_data/config/songs
-#   #schedule_offset: 0.03   # MCU clock scheduling buffer in seconds; raise
-#                            # if you see "Timer too close" shutdowns
+#   # MCU clock scheduling buffer in seconds. By default this is dynamic:
+#   # schedule_offset_idle is used when no print is running, and
+#   # schedule_offset_printing is used while print_stats reports
+#   # state=='printing' (when the host has the least CPU headroom). Set
+#   # schedule_offset explicitly to use one fixed value at all times
+#   # instead (overrides both).
+#   #schedule_offset_idle: 0.01
+#   #schedule_offset_printing: 0.03
+#   #schedule_offset: 0.03   # uncomment to force one fixed value always
 #
 # Multi-voice config (pair with midiklip.py for ensemble playback):
 # any number of [buzzer name] sections may be defined. Sections with a
@@ -254,9 +261,16 @@ class BuzzerPin:
         # Buffer added to "now" when scheduling MCU clock events. Too small
         # and a delayed Python thread (e.g. GIL contention during a busy
         # print) can schedule a clock that's already passed by the time the
-        # MCU receives it, causing a "Timer too close" shutdown.
-        self._schedule_offset = config.getfloat("schedule_offset", 0.03,
-                                                 minval=0.005, maxval=0.5)
+        # MCU receives it, causing a "Timer too close" shutdown. If
+        # `schedule_offset` is set explicitly it's used unconditionally
+        # (matches old behavior); otherwise the offset is picked dynamically
+        # based on whether a print is currently running.
+        self._schedule_offset_fixed = config.getfloat("schedule_offset", None,
+                                                       minval=0.005, maxval=0.5)
+        self._schedule_offset_idle    = config.getfloat(
+            "schedule_offset_idle", 0.01, minval=0.005, maxval=0.5)
+        self._schedule_offset_printing = config.getfloat(
+            "schedule_offset_printing", 0.03, minval=0.005, maxval=0.5)
 
         self._stop_event = threading.Event()
         self._thread     = None
@@ -313,9 +327,17 @@ class BuzzerPin:
     def _handle_shutdown(self):
         self._stop_event.set()
 
+    def _current_offset(self):
+        if self._schedule_offset_fixed is not None:
+            return self._schedule_offset_fixed
+        print_stats = self.printer.lookup_object('print_stats', None)
+        if print_stats is not None and print_stats.state == 'printing':
+            return self._schedule_offset_printing
+        return self._schedule_offset_idle
+
     def _get_clock(self, offset=None):
         if offset is None:
-            offset = self._schedule_offset
+            offset = self._current_offset()
         curtime = self.reactor.monotonic()
         return self._mcu.print_time_to_clock(
             self._mcu.estimated_print_time(curtime) + offset)
@@ -327,9 +349,9 @@ class BuzzerPin:
             cycle_ticks = int(self._mcu_freq / freq)
             on_ticks    = int(cycle_ticks * self._volume)
             # set_digital_out_pwm_cycle fails if a queue_digital_out is still
-            # pending on the MCU (clock offset is schedule_offset), so wait
-            # out the gap.
-            guard = self._schedule_offset + 0.001
+            # pending on the MCU (clock offset is the current schedule
+            # offset), so wait out the gap.
+            guard = self._current_offset() + 0.001
             elapsed = time.monotonic() - self._last_queue_send_time
             if elapsed < guard:
                 time.sleep(guard - elapsed)
