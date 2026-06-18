@@ -6,17 +6,26 @@
 #   pin: PB13
 #   #volume: 0.5
 #   #song_dir: ~/printer_data/config/songs
+#   #schedule_offset: 0.03   # MCU clock scheduling buffer in seconds; raise
+#                            # if you see "Timer too close" shutdowns
 #
-# Dual buzzer config (pair with midiklip.py for ensemble playback):
-#   [buzzer melody]
+# Multi-voice config (pair with midiklip.py for ensemble playback):
+# any number of [buzzer name] sections may be defined. Sections with a
+# `program` set are auto-discovered by midiklip and used as MIDI voices;
+# sections without `program` are just available for BEEP/PLAY_SONG.
+#   [buzzer lead]
 #   pin: PB13
+#   program: 0       # MIDI program number this voice plays
+#
+#   [buzzer pad]
+#   pin: PB14
+#   program: 5
 #
 #   [buzzer bass]
-#   pin: PB14
+#   pin: PB15
+#   program: 33
 #
 #   [midiklip]
-#   melody: melody
-#   bass: bass
 #   #song_dir: ~/printer_data/config/songs
 #
 # Single buzzer commands:
@@ -241,6 +250,13 @@ class BuzzerPin:
         self._mcu_freq      = None
         self._oid           = None
         self._volume        = config.getfloat("volume", 0.5, minval=0.01, maxval=0.5)
+        self.program        = config.getint("program", None, minval=0, maxval=127)
+        # Buffer added to "now" when scheduling MCU clock events. Too small
+        # and a delayed Python thread (e.g. GIL contention during a busy
+        # print) can schedule a clock that's already passed by the time the
+        # MCU receives it, causing a "Timer too close" shutdown.
+        self._schedule_offset = config.getfloat("schedule_offset", 0.03,
+                                                 minval=0.005, maxval=0.5)
 
         self._stop_event = threading.Event()
         self._thread     = None
@@ -297,7 +313,9 @@ class BuzzerPin:
     def _handle_shutdown(self):
         self._stop_event.set()
 
-    def _get_clock(self, offset=0.010):
+    def _get_clock(self, offset=None):
+        if offset is None:
+            offset = self._schedule_offset
         curtime = self.reactor.monotonic()
         return self._mcu.print_time_to_clock(
             self._mcu.estimated_print_time(curtime) + offset)
@@ -309,10 +327,12 @@ class BuzzerPin:
             cycle_ticks = int(self._mcu_freq / freq)
             on_ticks    = int(cycle_ticks * self._volume)
             # set_digital_out_pwm_cycle fails if a queue_digital_out is still
-            # pending on the MCU (clock offset is 10ms), so wait out the gap.
+            # pending on the MCU (clock offset is schedule_offset), so wait
+            # out the gap.
+            guard = self._schedule_offset + 0.001
             elapsed = time.monotonic() - self._last_queue_send_time
-            if elapsed < 0.011:
-                time.sleep(0.011 - elapsed)
+            if elapsed < guard:
+                time.sleep(guard - elapsed)
             self._set_cycle_cmd.send([self._oid, cycle_ticks])
             self._queue_out_cmd.send([self._oid, self._get_clock(), on_ticks])
             self._last_queue_send_time = time.monotonic()

@@ -1,15 +1,21 @@
-# midiklip.py - Klipper extra for dual buzzer MIDI ensemble
+# midiklip.py - Klipper extra for N-voice buzzer MIDI ensemble
 # Place in ~/klipper/klippy/extras/midiklip.py
 #
-# Config (dual buzzer):
-#   [midiklip]
-#   melody: melody
-#   bass: bass          # optional — omit if only one buzzer
-#   #song_dir: ~/printer_data/config/songs
+# Config: define any number of [buzzer name] sections (see buzzer.py),
+# each with a `program` set to the MIDI program number it should play.
+# midiklip auto-discovers every buzzer with a program configured and
+# uses it as a voice. Buzzer sections must appear before [midiklip] in
+# the config file.
 #
-# Config (single buzzer):
+#   [buzzer lead]
+#   pin: PB13
+#   program: 0
+#
+#   [buzzer pad]
+#   pin: PB14
+#   program: 5
+#
 #   [midiklip]
-#   melody: melody
 #   #song_dir: ~/printer_data/config/songs
 #
 # Commands:
@@ -101,103 +107,98 @@ def _get_track_program(track):
             return msg.program
     return None
 
-def _load_midi_dual(path, gap=0.08, melody_program=None, bass_program=None):
+def _load_midi_multi(path, voices, gap=0.08):
+    """
+    Load MIDI and assign one track per voice by matching MIDI program number.
+    voices: list of (name, program) tuples.
+    Returns dict: name -> notes list. A voice whose program doesn't match
+    any track in this file gets an empty list (stays silent for this song).
+    """
     try:
         import mido
     except ImportError:
         raise RuntimeError(
             "mido not installed. Run: ~/klippy-env/bin/pip install mido")
+
     mid   = mido.MidiFile(path)
     tempo = _get_midi_tempo(mid)
 
-    # Build scored list: (note_count, avg_pitch, program, track)
-    scored = []
+    tracks_info = []  # (program, track)
     for track in mid.tracks:
         notes = [m.note for m in track if m.type == 'note_on' and m.velocity > 0]
         if notes:
-            program = _get_track_program(track)
-            scored.append((len(notes), sum(notes) / len(notes), program, track))
+            tracks_info.append((_get_track_program(track), track))
 
-    if not scored:
+    if not tracks_info:
         raise RuntimeError("No note events found in MIDI file")
 
-    if melody_program is not None or bass_program is not None:
-        # Select tracks by MIDI program number
-        def find_track(prog, fallback):
-            matches = [t for (_, _, p, t) in scored if p == prog]
-            if matches:
-                return matches[0]
-            available = sorted(set(p for (_, _, p, _) in scored))
-            logging.warning("MIDIKLIP: program %d not found, "
-                            "falling back to program %s", prog, available)
-            return fallback
-        heuristic_top = sorted(scored, key=lambda x: x[0], reverse=True)
-        melody_track = find_track(melody_program, heuristic_top[0][3]) \
-                       if melody_program is not None else heuristic_top[0][3]
-        bass_track   = find_track(bass_program, heuristic_top[1][3] if len(heuristic_top) > 1 else None) \
-                       if bass_program   is not None else None
-    else:
-        # Heuristic: top 2 by note count, assign by average pitch
-        scored.sort(key=lambda x: x[0], reverse=True)
-        top = scored[:2]
-        if len(top) == 1:
-            melody_track, bass_track = top[0][3], None
+    used = set()
+    result = {}
+    for name, program in voices:
+        track = None
+        for idx, (prog, t) in enumerate(tracks_info):
+            if idx in used:
+                continue
+            if prog == program:
+                track = t
+                used.add(idx)
+                break
+        if track is None:
+            logging.warning("MIDIKLIP: voice '%s' (program %s) has no "
+                            "matching track in this file — staying silent",
+                            name, program)
+            result[name] = []
         else:
-            if top[0][1] >= top[1][1]:
-                melody_track, bass_track = top[0][3], top[1][3]
-            else:
-                melody_track, bass_track = top[1][3], top[0][3]
+            result[name] = _track_to_notes(track, mid.ticks_per_beat, tempo, gap)
 
-    melody_notes = _track_to_notes(melody_track, mid.ticks_per_beat, tempo, gap)
-    bass_notes   = _track_to_notes(bass_track,   mid.ticks_per_beat, tempo, gap) \
-                   if bass_track else []
-    logging.info("MIDIKLIP: melody %d notes, bass %d notes",
-                 len(melody_notes), len(bass_notes))
-    return melody_notes, bass_notes
+    logging.info("MIDIKLIP: loaded — %s",
+                 ", ".join("%s=%d notes" % (n, len(notes))
+                           for n, notes in result.items()))
+    return result
 
 class Midiklip:
     def __init__(self, config):
         self.printer = config.get_printer()
-        melody_name  = config.get('melody')
-        bass_name    = config.get('bass', None)  # optional
 
-        self._melody = self.printer.lookup_object('buzzer ' + melody_name)
-        self._bass   = self.printer.lookup_object('buzzer ' + bass_name) \
-                       if bass_name else None
+        self._voices = {}  # name -> BuzzerPin, only those with program set
+        for full_name, obj in self.printer.lookup_objects(module='buzzer'):
+            if getattr(obj, 'program', None) is None:
+                continue
+            name = full_name.split(' ', 1)[1] if ' ' in full_name else full_name
+            self._voices[name] = obj
+        if not self._voices:
+            raise config.error(
+                "midiklip: no [buzzer name] sections with `program` set "
+                "were found. Define buzzers with a program before [midiklip].")
 
         song_dir = config.get("song_dir",
                               os.path.expanduser("~/printer_data/config/songs"))
-        self._song_dir        = os.path.expanduser(song_dir)
-        self._melody_program  = config.getint("melody_program", None,
-                                              minval=0, maxval=127)
-        self._bass_program    = config.getint("bass_program",   None,
-                                              minval=0, maxval=127)
-        self._gap             = config.getfloat("gap", 0.08, minval=0.0, maxval=0.5)
+        self._song_dir   = os.path.expanduser(song_dir)
+        self._gap        = config.getfloat("gap", 0.08, minval=0.0, maxval=0.5)
         volume = config.getfloat("volume", None, minval=0.01, maxval=0.5)
         if volume is not None:
-            self._melody._volume = volume
-            if self._bass:
-                self._bass._volume = volume
-        self._midi_paths  = {}
-        self._stop_event  = threading.Event()
-        self._dual_thread = None
+            for pin in self._voices.values():
+                pin._volume = volume
+        self._midi_paths = {}
+        self._stop_event = threading.Event()
+        self._play_thread = None
         self._load_midi_songs()
 
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('PLAY_MIDI', self.cmd_PLAY_MIDI,
-            desc="PLAY_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N] [MIRROR=1] [VOLUME=0.5] [GAP=0.08]")
+            desc="PLAY_MIDI SONG=<name> [MIRROR=1] [VOLUME=0.5] [GAP=0.08]")
         gcode.register_command('STOP_MIDI', self.cmd_STOP_MIDI,
             desc="Stop MIDI playback")
         gcode.register_command('LIST_MIDI', self.cmd_LIST_MIDI,
             desc="List available MIDI songs")
         gcode.register_command('DEBUG_MIDI', self.cmd_DEBUG_MIDI,
-            desc="DEBUG_MIDI SONG=<name> — dump first 10 notes of each track")
+            desc="DEBUG_MIDI SONG=<name> — dump first 10 notes of each voice")
         gcode.register_command('RELOAD_SONGS', self.cmd_RELOAD_SONGS,
             desc="Rescan song_dir for new MIDI files")
         gcode.register_command('PLAY_NOTE', self.cmd_PLAY_NOTE,
-            desc="PLAY_NOTE NOTE=A4 [BUZZER=melody|bass] [DUR=200]")
+            desc="PLAY_NOTE NOTE=A4 BUZZER=<name> [DUR=200]")
         gcode.register_command('SET_MIDI_VOLUME', self.cmd_SET_VOLUME,
-            desc="SET_MIDI_VOLUME VOLUME=0.1 — set volume on both buzzers")
+            desc="SET_MIDI_VOLUME VOLUME=0.1 — set volume on all voices")
 
     def _load_midi_songs(self):
         if not os.path.isdir(self._song_dir):
@@ -213,44 +214,34 @@ class Midiklip:
         self._midi_paths.clear()
         self._load_midi_songs()
         gcmd.respond_info("Songs reloaded: %s"
-                          % ", ".join(sorted(self._midi_paths)) or "(none)")
+                          % (", ".join(sorted(self._midi_paths)) or "(none)"))
 
     def cmd_PLAY_NOTE(self, gcmd):
         note   = gcmd.get('NOTE', '').upper().replace('#', 'S')
-        buzzer = gcmd.get('BUZZER', 'melody').lower()
+        buzzer = gcmd.get('BUZZER')
         dur    = gcmd.get_int('DUR', 200, minval=1, maxval=10000)
         if note not in NOTE_FREQS:
             raise gcmd.error(
                 "Unknown note '%s'. Use format like A4, CS3, DS5. "
                 "Sharps: use S (CS4) not # (C#4)." % note)
-        if buzzer == 'bass':
-            pin = self._bass
-            if pin is None:
-                raise gcmd.error("No bass buzzer configured")
-        else:
-            pin = self._melody
+        pin = self._voices.get(buzzer)
+        if pin is None:
+            raise gcmd.error(
+                "Unknown buzzer '%s'. Configured voices: %s"
+                % (buzzer, ", ".join(sorted(self._voices)) or "(none)"))
         freq = NOTE_FREQS[note]
         pin.start_thread([(freq, dur * (1.0 - self._gap), dur * self._gap)])
 
     def cmd_SET_VOLUME(self, gcmd):
         volume = gcmd.get_float('VOLUME', 0.1, minval=0.01, maxval=0.5)
-        self._melody._volume = volume
-        if self._bass:
-            self._bass._volume = volume
-        gcmd.respond_info("Volume set to %.2f on both buzzers" % volume)
+        for pin in self._voices.values():
+            pin._volume = volume
+        gcmd.respond_info("Volume set to %.2f on all voices" % volume)
 
-    def _load(self, name, melody_program, bass_program, gap=None):
-        return _load_midi_dual(self._midi_paths[name],
-                               melody_program=melody_program,
-                               bass_program=bass_program,
-                               gap=gap if gap is not None else self._gap)
-
-    def _resolve_programs(self, gcmd):
-        """Return (melody_program, bass_program) from command args or config."""
-        mp = gcmd.get_int('MELODY_PROG', -1, minval=-1, maxval=127)
-        bp = gcmd.get_int('BASS_PROG',   -1, minval=-1, maxval=127)
-        return (mp if mp >= 0 else self._melody_program,
-                bp if bp >= 0 else self._bass_program)
+    def _load(self, name, gap=None):
+        voices = [(n, pin.program) for n, pin in self._voices.items()]
+        return _load_midi_multi(self._midi_paths[name], voices,
+                                gap=gap if gap is not None else self._gap)
 
     def cmd_PLAY_MIDI(self, gcmd):
         name   = gcmd.get('SONG', '').lower()
@@ -262,49 +253,47 @@ class Midiklip:
                 "Unknown MIDI song '%s'. Use LIST_MIDI." % name)
 
         if volume is not None:
-            self._melody._volume = volume
-            if self._bass:
-                self._bass._volume = volume
+            for pin in self._voices.values():
+                pin._volume = volume
 
-        melody_program, bass_program = self._resolve_programs(gcmd)
-        melody_notes, bass_notes = self._load(name, melody_program, bass_program, gap)
+        notes_by_voice = self._load(name, gap)
+
+        if mirror:
+            lead_notes = next(iter(notes_by_voice.values()), [])
+            notes_by_voice = {n: lead_notes for n in notes_by_voice}
 
         self._stop_event.set()
-        self._melody.stop()
-        if self._bass:
-            self._bass.stop()
+        for pin in self._voices.values():
+            pin.stop()
         time.sleep(0.05)
         self._stop_event.clear()
 
-        if self._bass and (mirror or bass_notes):
-            b_notes = melody_notes if mirror else bass_notes
-            self._start_dual_thread(melody_notes, b_notes)
-            if mirror:
-                gcmd.respond_info("Playing: %s  (mirrored, %d notes)"
-                                  % (name, len(melody_notes)))
-            else:
-                gcmd.respond_info("Playing: %s  (melody %d, bass %d notes)"
-                                  % (name, len(melody_notes), len(bass_notes)))
+        self._start_play_thread(notes_by_voice)
+
+        if mirror:
+            gcmd.respond_info("Playing: %s  (mirrored, %d notes, %d voices)"
+                              % (name, len(lead_notes), len(notes_by_voice)))
         else:
-            self._melody.start_thread(melody_notes, self._stop_event)
-            gcmd.respond_info("Playing: %s  (%d notes, single buzzer)"
-                              % (name, len(melody_notes)))
+            gcmd.respond_info("Playing: %s  (%s)" % (name,
+                ", ".join("%s=%d" % (n, len(notes))
+                          for n, notes in notes_by_voice.items())))
 
-    def _start_dual_thread(self, melody_notes, bass_notes):
+    def _start_play_thread(self, notes_by_voice):
         self._stop_event.set()
-        if self._dual_thread and self._dual_thread.is_alive():
-            self._dual_thread.join(timeout=1.0)
+        if self._play_thread and self._play_thread.is_alive():
+            self._play_thread.join(timeout=1.0)
         self._stop_event.clear()
-        self._dual_thread = threading.Thread(
-            target=self._play_dual,
-            args=(melody_notes, bass_notes),
+        self._play_thread = threading.Thread(
+            target=self._play_voices,
+            args=(notes_by_voice,),
             daemon=True)
-        self._dual_thread.start()
+        self._play_thread.start()
 
-    def _play_dual(self, melody_notes, bass_notes):
-        # Build a merged event list: (abs_ms, pin, freq, 'on'|'off')
+    def _play_voices(self, notes_by_voice):
+        # Build a merged event list: (abs_ms, pin, freq)
         events = []
-        for pin, notes in ((self._melody, melody_notes), (self._bass, bass_notes)):
+        for name, notes in notes_by_voice.items():
+            pin = self._voices[name]
             t = 0.0
             for (freq, play_ms, rest_ms) in notes:
                 events.append((t, pin, freq))
@@ -325,16 +314,15 @@ class Midiklip:
                 else:
                     pin.silence()
         except Exception as e:
-            logging.exception("MIDIKLIP: exception in dual playback: %s", e)
+            logging.exception("MIDIKLIP: exception in playback: %s", e)
         finally:
-            self._melody.silence()
-            self._bass.silence()
+            for pin in self._voices.values():
+                pin.silence()
 
     def cmd_STOP_MIDI(self, gcmd):
         self._stop_event.set()
-        self._melody.stop()
-        if self._bass:
-            self._bass.stop()
+        for pin in self._voices.values():
+            pin.stop()
         gcmd.respond_info("Stopped")
 
     def cmd_LIST_MIDI(self, gcmd):
@@ -347,8 +335,7 @@ class Midiklip:
         name = gcmd.get('SONG', '').lower()
         if name not in self._midi_paths:
             raise gcmd.error("Unknown song '%s'" % name)
-        melody_program, bass_program = self._resolve_programs(gcmd)
-        melody_notes, bass_notes = self._load(name, melody_program, bass_program)
+        notes_by_voice = self._load(name)
         def fmt(notes):
             lines = []
             for (freq, play_ms, rest_ms) in notes[:10]:
@@ -357,10 +344,11 @@ class Midiklip:
                 else:
                     lines.append("  %.0fHz  play=%.0fms rest=%.0fms" % (freq, play_ms, rest_ms))
             return "\n".join(lines)
-        gcmd.respond_info(
-            "MELODY (%d notes total):\n%s\n\nBASS (%d notes total):\n%s"
-            % (len(melody_notes), fmt(melody_notes), len(bass_notes), fmt(bass_notes))
-        )
+        msg = "\n\n".join(
+            "%s (program %s, %d notes total):\n%s"
+            % (n, self._voices[n].program, len(notes), fmt(notes))
+            for n, notes in notes_by_voice.items())
+        gcmd.respond_info(msg)
 
 def load_config(config):
     return Midiklip(config)

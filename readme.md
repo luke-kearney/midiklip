@@ -1,12 +1,12 @@
 # midiklip
 
-Klipper extras for playing music through passive PWM buzzers on a 3D printer. Supports single buzzer beeps and built-in songs, or dual buzzer MIDI playback with melody and bass tracks playing simultaneously and in sync.
+Klipper extras for playing music through passive PWM buzzers on a 3D printer. Supports single buzzer beeps and built-in songs, or multi-voice MIDI ensemble playback across any number of buzzers, each assigned a MIDI program/track, playing simultaneously and in sync.
 
 ---
 
 ## Hardware
 
-Connect one or two passive piezo buzzers to free GPIO pins on your printer MCU. **Passive buzzers only** — active buzzers ignore PWM frequency and won't work.
+Connect one or more passive piezo buzzers to free GPIO pins on your printer MCU. **Passive buzzers only** — active buzzers ignore PWM frequency and won't work.
 
 ---
 
@@ -31,28 +31,45 @@ Add config to `printer.cfg` and restart Klipper.
 pin: PB13
 volume: 0.5          # 0.01–0.5
 song_dir: ~/printer_data/config/songs
+schedule_offset: 0.03 # MCU clock scheduling buffer in seconds (default 0.03)
 ```
 
-### Dual buzzer
+`schedule_offset` controls how far in the future each note's MCU command is
+scheduled. If you see `MCU 'mcu' shutdown: Timer too close` while playing a
+song, the host was too slow getting a command to the MCU before its
+scheduled time — raise this value (try 0.05–0.1) to give more buffer.
+
+### Multi-voice ensemble
+
+Define any number of `[buzzer name]` sections, each with a `program` (MIDI
+program number) for the track it should play. `midiklip` auto-discovers
+every buzzer with a `program` set and uses it as a voice — 2, 3, or more.
+Buzzer sections must appear **before** `[midiklip]` in the config file.
 
 ```ini
-[buzzer melody]
+[buzzer lead]
 pin: PB13
 volume: 0.1
+program: 0           # MIDI program number this voice plays
 
-[buzzer bass]
+[buzzer pad]
 pin: PB14
 volume: 0.1
+program: 5
+
+[buzzer bass]
+pin: PB15
+volume: 0.1
+program: 33
 
 [midiklip]
-melody: melody
-bass: bass
 song_dir: ~/printer_data/config/songs
-volume: 0.1          # overrides both buzzer volumes if set
+volume: 0.1          # overrides all voice volumes if set
 gap: 0.08            # silence between notes as fraction of note duration (0.0–0.5)
-melody_program: 0    # MIDI program number for melody track (optional)
-bass_program: 5      # MIDI program number for bass track (optional)
 ```
+
+If a song's MIDI file has no track matching a voice's `program`, that
+voice just stays silent for that song — other voices still play.
 
 ### Auto-play on startup
 
@@ -81,16 +98,16 @@ The 2 second delay gives the MCU time to connect.
 
 Built-in songs: `doom`, `mario`, `imperial`, `zelda`, `nokia`
 
-### Ensemble (dual buzzer)
+### Ensemble (midiklip)
 
 | Command | Description |
 |---------|-------------|
-| `PLAY_MIDI SONG=<name> [options]` | Play MIDI on both buzzers |
+| `PLAY_MIDI SONG=<name> [options]` | Play MIDI across all configured voices |
 | `STOP_MIDI` | Stop MIDI playback |
 | `LIST_MIDI` | List available MIDI songs |
-| `SET_MIDI_VOLUME VOLUME=0.1` | Set volume on both buzzers |
-| `PLAY_NOTE NOTE=A4 [BUZZER=melody\|bass] [DUR=200]` | Play a single note |
-| `DEBUG_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N]` | Show first 10 notes of each track |
+| `SET_MIDI_VOLUME VOLUME=0.1` | Set volume on all voices |
+| `PLAY_NOTE NOTE=A4 BUZZER=<name> [DUR=200]` | Play a single note on one voice |
+| `DEBUG_MIDI SONG=<name>` | Show first 10 notes assigned to each voice |
 | `RELOAD_SONGS` | Rescan song directory without restarting Klipper |
 
 #### PLAY_MIDI options
@@ -98,11 +115,13 @@ Built-in songs: `doom`, `mario`, `imperial`, `zelda`, `nokia`
 | Option | Description |
 |--------|-------------|
 | `SONG=<name>` | Song name (filename without extension, spaces → underscores) |
-| `MELODY_PROG=N` | Override melody track by MIDI program number |
-| `BASS_PROG=N` | Override bass track by MIDI program number |
-| `MIRROR=1` | Play melody track on both buzzers in unison |
+| `MIRROR=1` | Play the same track on every voice in unison |
 | `VOLUME=0.1` | Set volume before playing |
 | `GAP=0.08` | Silence fraction between notes — increase to reduce harshness |
+
+Each voice's track is selected by matching its `program` config value
+against the MIDI file's track program numbers — set `program` per
+`[buzzer name]` section, not per `PLAY_MIDI` call.
 
 ---
 
@@ -116,7 +135,7 @@ Use `RELOAD_SONGS` to pick up new files without restarting Klipper.
 
 ### Track selection
 
-By default the two tracks with the most notes are selected, then assigned by average pitch (higher = melody, lower = bass). Override with `melody_program` / `bass_program` in config or `MELODY_PROG` / `BASS_PROG` per command.
+Each voice's track is picked by matching its `program` (set in the voice's `[buzzer name]` section) against the MIDI file's track program numbers. If no track matches a voice's program, that voice stays silent for that song. Use `DEBUG_MIDI` to check what each voice would get assigned before playing.
 
 Polyphonic tracks are rendered monophonically — when multiple notes sound simultaneously the highest pitch wins.
 
@@ -255,4 +274,4 @@ At 150 BPM:
 - Increase `gap` (try 0.1–0.25) if playback sounds harsh or buzzy
 - Short punchy songs work better than long melodic ones on a piezo
 - Use `DEBUG_MIDI` to inspect what notes are being assigned to each buzzer before playing
-- If a MIDI sounds wrong, the track selection heuristic may be picking the wrong tracks — use `MELODY_PROG` / `BASS_PROG` to specify explicitly
+- If a MIDI sounds wrong or a voice is silent, use `DEBUG_MIDI` to see which program numbers are present in the file and adjust each voice's `program` in config to match
