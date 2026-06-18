@@ -172,6 +172,12 @@ class BuzzerEnsemble:
                                               minval=0, maxval=127)
         self._bass_program    = config.getint("bass_program",   None,
                                               minval=0, maxval=127)
+        self._gap             = config.getfloat("gap", 0.08, minval=0.0, maxval=0.5)
+        volume = config.getfloat("volume", None, minval=0.01, maxval=0.5)
+        if volume is not None:
+            self._melody._volume = volume
+            if self._bass:
+                self._bass._volume = volume
         self._midi_paths  = {}
         self._stop_event  = threading.Event()
         self._dual_thread = None
@@ -179,7 +185,7 @@ class BuzzerEnsemble:
 
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command('PLAY_MIDI', self.cmd_PLAY_MIDI,
-            desc="PLAY_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N] [MIRROR=1] [VOLUME=0.5]")
+            desc="PLAY_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N] [MIRROR=1] [VOLUME=0.5] [GAP=0.08]")
         gcode.register_command('STOP_MIDI', self.cmd_STOP_MIDI,
             desc="Stop MIDI playback")
         gcode.register_command('LIST_MIDI', self.cmd_LIST_MIDI,
@@ -190,6 +196,8 @@ class BuzzerEnsemble:
             desc="Rescan song_dir for new MIDI files")
         gcode.register_command('PLAY_NOTE', self.cmd_PLAY_NOTE,
             desc="PLAY_NOTE NOTE=A4 [BUZZER=melody|bass] [DUR=200]")
+        gcode.register_command('SET_MIDI_VOLUME', self.cmd_SET_VOLUME,
+            desc="SET_MIDI_VOLUME VOLUME=0.1 — set volume on both buzzers")
 
     def _load_midi_songs(self):
         if not os.path.isdir(self._song_dir):
@@ -222,13 +230,20 @@ class BuzzerEnsemble:
         else:
             pin = self._melody
         freq = NOTE_FREQS[note]
-        gap  = 0.08
-        pin.start_thread([(freq, dur * (1.0 - gap), dur * gap)])
+        pin.start_thread([(freq, dur * (1.0 - self._gap), dur * self._gap)])
 
-    def _load(self, name, melody_program, bass_program):
+    def cmd_SET_VOLUME(self, gcmd):
+        volume = gcmd.get_float('VOLUME', 0.1, minval=0.01, maxval=0.5)
+        self._melody._volume = volume
+        if self._bass:
+            self._bass._volume = volume
+        gcmd.respond_info("Volume set to %.2f on both buzzers" % volume)
+
+    def _load(self, name, melody_program, bass_program, gap=None):
         return _load_midi_dual(self._midi_paths[name],
                                melody_program=melody_program,
-                               bass_program=bass_program)
+                               bass_program=bass_program,
+                               gap=gap if gap is not None else self._gap)
 
     def _resolve_programs(self, gcmd):
         """Return (melody_program, bass_program) from command args or config."""
@@ -241,6 +256,7 @@ class BuzzerEnsemble:
         name   = gcmd.get('SONG', '').lower()
         mirror = gcmd.get_int('MIRROR', 0, minval=0, maxval=1)
         volume = gcmd.get_float('VOLUME', None, minval=0.01, maxval=0.5)
+        gap    = gcmd.get_float('GAP', self._gap, minval=0.0, maxval=0.5)
         if name not in self._midi_paths:
             raise gcmd.error(
                 "Unknown MIDI song '%s'. Use LIST_MIDI." % name)
@@ -251,7 +267,7 @@ class BuzzerEnsemble:
                 self._bass._volume = volume
 
         melody_program, bass_program = self._resolve_programs(gcmd)
-        melody_notes, bass_notes = self._load(name, melody_program, bass_program)
+        melody_notes, bass_notes = self._load(name, melody_program, bass_program, gap)
 
         self._stop_event.set()
         self._melody.stop()

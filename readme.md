@@ -1,187 +1,258 @@
-# buzzer.py Song Building Guide
+# midiklip
 
-## Overview
-
-Songs are Python functions added to `buzzer.py` that return a list of `(freq_hz, play_ms, rest_ms)` tuples. Each tuple is one note. The helper function `_song()` builds this list from a human-readable note/duration format.
+Klipper extras for playing music through passive PWM buzzers on a 3D printer. Supports single buzzer beeps and built-in songs, or dual buzzer MIDI playback with melody and bass tracks playing simultaneously and in sync.
 
 ---
 
-## Adding a Song
+## Hardware
 
-### Step 1 — Write the builder function
+Connect one or two passive piezo buzzers to free GPIO pins on your printer MCU. **Passive buzzers only** — active buzzers ignore PWM frequency and won't work.
+
+---
+
+## Installation
+
+```bash
+cp klippy/extras/buzzer.py ~/klipper/klippy/extras/
+cp klippy/extras/buzzer_ensemble.py ~/klipper/klippy/extras/
+~/klippy-env/bin/pip install mido
+```
+
+Add config to `printer.cfg` and restart Klipper.
+
+---
+
+## Configuration
+
+### Single buzzer
+
+```ini
+[buzzer]
+pin: PB13
+volume: 0.5          # 0.01–0.5
+song_dir: ~/printer_data/config/songs
+```
+
+### Dual buzzer
+
+```ini
+[buzzer melody]
+pin: PB13
+volume: 0.1
+
+[buzzer bass]
+pin: PB14
+volume: 0.1
+
+[buzzer_ensemble]
+melody: melody
+bass: bass
+song_dir: ~/printer_data/config/songs
+volume: 0.1          # overrides both buzzer volumes if set
+gap: 0.08            # silence between notes as fraction of note duration (0.0–0.5)
+melody_program: 0    # MIDI program number for melody track (optional)
+bass_program: 5      # MIDI program number for bass track (optional)
+```
+
+### Auto-play on startup
+
+```ini
+[delayed_gcode startup_tune]
+initial_duration: 2
+gcode:
+    PLAY_SONG SONG=nokia
+```
+
+The 2 second delay gives the MCU time to connect.
+
+---
+
+## Commands
+
+### Single buzzer
+
+| Command | Description |
+|---------|-------------|
+| `BEEP [FREQ=1000] [DUR=200] [VOLUME=0.5]` | Play a single tone |
+| `PLAY_SONG SONG=<name>` | Play a built-in or MIDI song |
+| `STOP_SONG` | Stop playback |
+| `SET_VOLUME VOLUME=0.3` | Set volume (melody buzzer only) |
+| `LIST_SONGS` | List available songs |
+
+Built-in songs: `doom`, `mario`, `imperial`, `zelda`, `nokia`
+
+### Ensemble (dual buzzer)
+
+| Command | Description |
+|---------|-------------|
+| `PLAY_MIDI SONG=<name> [options]` | Play MIDI on both buzzers |
+| `STOP_MIDI` | Stop MIDI playback |
+| `LIST_MIDI` | List available MIDI songs |
+| `SET_MIDI_VOLUME VOLUME=0.1` | Set volume on both buzzers |
+| `PLAY_NOTE NOTE=A4 [BUZZER=melody\|bass] [DUR=200]` | Play a single note |
+| `DEBUG_MIDI SONG=<name> [MELODY_PROG=N] [BASS_PROG=N]` | Show first 10 notes of each track |
+| `RELOAD_SONGS` | Rescan song directory without restarting Klipper |
+
+#### PLAY_MIDI options
+
+| Option | Description |
+|--------|-------------|
+| `SONG=<name>` | Song name (filename without extension, spaces → underscores) |
+| `MELODY_PROG=N` | Override melody track by MIDI program number |
+| `BASS_PROG=N` | Override bass track by MIDI program number |
+| `MIRROR=1` | Play melody track on both buzzers in unison |
+| `VOLUME=0.1` | Set volume before playing |
+| `GAP=0.08` | Silence fraction between notes — increase to reduce harshness |
+
+---
+
+## MIDI files
+
+Drop `.mid` or `.midi` files into `song_dir`. Filenames become song names — spaces replaced with underscores, lowercased:
+
+`billie-jean.mid` → `PLAY_MIDI SONG=billie_jean`
+
+Use `RELOAD_SONGS` to pick up new files without restarting Klipper.
+
+### Track selection
+
+By default the two tracks with the most notes are selected, then assigned by average pitch (higher = melody, lower = bass). Override with `melody_program` / `bass_program` in config or `MELODY_PROG` / `BASS_PROG` per command.
+
+Polyphonic tracks are rendered monophonically — when multiple notes sound simultaneously the highest pitch wins.
+
+### Identifying tracks in a MIDI file
+
+```bash
+~/klippy-env/bin/python - <<'EOF'
+import mido, sys
+mid = mido.MidiFile(sys.argv[1])
+for i, t in enumerate(mid.tracks):
+    progs = [m.program for m in t if m.type == 'program_change']
+    notes = sum(1 for m in t if m.type == 'note_on' and m.velocity > 0)
+    print(f"Track {i}: {t.name!r}  program={progs}  notes={notes}")
+EOF ~/printer_data/config/songs/mysong.mid
+```
+
+Common MIDI program numbers:
+
+| Program | Instrument |
+|---------|-----------|
+| 0 | Acoustic Grand Piano |
+| 4 | Electric Piano 1 |
+| 5 | Electric Piano 2 |
+| 25 | Acoustic Guitar |
+| 33 | Electric Bass |
+| 40 | Violin |
+
+---
+
+## Toolhead choreography
+
+`PLAY_MIDI` and `PLAY_SONG` are non-blocking — music starts on a background thread and the macro continues immediately. Use `M400` to wait for the toolhead to arrive before starting music, and `G4 P<ms>` for timed delays.
+
+Speed formula: `F = (distance_mm / seconds) * 60`
+
+```ini
+[gcode_macro DANCE]
+gcode:
+    G90
+    G1 X50 Y50 F3000    ; move to start position
+    M400                ; wait until position reached
+    PLAY_MIDI SONG=billie_jean
+    G4 P4000            ; wait 4 seconds (intro)
+    G1 X100 F1500       ; slide right over 4s
+    G4 P4000
+    G1 X0 F1500         ; slide left over 4s
+    STOP_MIDI
+```
+
+Note: G-code and audio timing run independently. They stay close for short choreography but will drift over a full song.
+
+---
+
+## Writing songs in Python
+
+Songs can be hardcoded directly in `buzzer.py` as Python functions returning a list of `(freq_hz, play_ms, rest_ms)` tuples.
+
+### Using the _song() helper
 
 ```python
 def _build_mysong():
     raw = [
         ("E5", 8), ("D5", 8), ("C5", 4), ("R", 4),
-        # ... more notes
     ]
     return _song(120, raw, N)
+
+SONGS["mysong"] = _build_mysong
 ```
-
-### Step 2 — Register it in the SONGS dict
-
-```python
-SONGS = {
-    "doom":    _build_doom,
-    "mario":   _build_mario,
-    "mysong":  _build_mysong,   # <-- add this
-}
-```
-
-### Step 3 — Play it
-
-```
-PLAY_SONG SONG=mysong
-```
-
----
-
-## _song() Helper
 
 ```python
 _song(tempo, raw_notes, note_map, gap=0.08)
 ```
 
-| Parameter  | Description |
-|------------|-------------|
-| `tempo`    | BPM (beats per minute). 120 = moderate, 200 = fast, 240+ = very fast |
-| `raw_notes`| List of `(note_name, divider)` tuples — see below |
-| `note_map` | Use the global `N` dict (already defined in buzzer.py) |
-| `gap`      | Fraction of note duration used as silence between notes. Default 0.08 (8%). Increase for more staccato, decrease for more legato. |
+| Parameter | Description |
+|-----------|-------------|
+| `tempo` | BPM |
+| `raw_notes` | List of `(note_name, divider)` tuples |
+| `note_map` | Use the global `N` dict |
+| `gap` | Silence fraction between notes (default 0.08) |
 
----
+### Note names
 
-## Note Names
+Format: `NOTE + OCTAVE` — e.g. `E5`, `C4`, `AS3`
 
-Format: `"<NOTE><OCTAVE>"` — e.g. `"E5"`, `"AS3"`, `"C4"`
+- Natural notes: `C D E F G A B`
+- Sharps (append S): `CS DS FS GS AS`
+- No flats — use enharmonic sharp (Bb = AS, Eb = DS)
+- Rest: `R`
+- Octaves: 2–6
 
-### Natural notes
-`C`, `D`, `E`, `F`, `G`, `A`, `B`
+### Dividers
 
-### Sharps (append S)
-`CS`, `DS`, `FS`, `GS`, `AS`
+| Divider | Note | At 120 BPM |
+|---------|------|-----------|
+| `1` | Whole | 2000ms |
+| `2` | Half | 1000ms |
+| `4` | Quarter | 500ms |
+| `8` | Eighth | 250ms |
+| `16` | Sixteenth | 125ms |
+| `-4` | Dotted quarter | 750ms |
+| `-8` | Dotted eighth | 375ms |
 
-There are no flats — use the enharmonic sharp equivalent (e.g. Bb = AS, Eb = DS).
+Negative divider = dotted note (1.5× duration).
 
-### Octaves available: 2 through 6
-
-| Octave | Range         | Character        |
-|--------|---------------|------------------|
-| 2      | E2–B2 (82–123 Hz)  | Very low, rumbly |
-| 3      | C3–B3 (131–247 Hz) | Low              |
-| 4      | C4–B4 (262–494 Hz) | Mid (middle C is C4) |
-| 5      | C5–B5 (523–988 Hz) | High             |
-| 6      | C6–A6 (1047–1760 Hz) | Very high, shrill |
-
-### Full note map (name → Hz)
-
-```
-E2=82   F2=87   FS2=93  G2=98   GS2=104
-A2=110  AS2=117 B2=123
-C3=131  CS3=139 D3=147  DS3=156 E3=165
-F3=175  FS3=185 G3=196  GS3=208 A3=220
-AS3=233 B3=247
-C4=262  CS4=277 D4=294  DS4=311 E4=330
-F4=349  FS4=370 G4=392  GS4=415 A4=440
-AS4=466 B4=494
-C5=523  CS5=554 D5=587  DS5=622 E5=659
-F5=698  FS5=740 G5=784  GS5=831 A5=880
-AS5=932 B5=988
-C6=1047 CS6=1109 D6=1175 DS6=1245 E6=1319
-F6=1397 FS6=1480 G6=1568 GS6=1661 A6=1760
-```
-
-### Rest
-`"R"` — silence for the full duration of the note slot.
-
----
-
-## Dividers (Note Durations)
-
-The divider is the denominator of the note value relative to a whole note.
-
-| Divider | Note type      | At 120 BPM |
-|---------|----------------|------------|
-| `1`     | Whole note     | 2000 ms    |
-| `2`     | Half note      | 1000 ms    |
-| `4`     | Quarter note   | 500 ms     |
-| `8`     | Eighth note    | 250 ms     |
-| `16`    | Sixteenth note | 125 ms     |
-| `32`    | 32nd note      | 62 ms      |
-
-### Dotted notes — use negative divider
-
-A dotted note lasts 1.5× the normal duration.
-
-| Divider | Note type           | At 120 BPM |
-|---------|---------------------|------------|
-| `-2`    | Dotted half         | 1500 ms    |
-| `-4`    | Dotted quarter      | 750 ms     |
-| `-8`    | Dotted eighth       | 375 ms     |
-| `-16`   | Dotted sixteenth    | 187 ms     |
-
----
-
-## Tempo Guide
-
-| Tempo | Feel          | Example songs       |
-|-------|---------------|---------------------|
-| 60    | Very slow     | Ballads             |
-| 80    | Slow          | —                   |
-| 100   | Moderate      | Imperial March      |
-| 120   | Standard      | Most pop/rock       |
-| 160   | Upbeat        | Nokia ringtone      |
-| 200   | Fast          | Mario theme         |
-| 240+  | Very fast     | Doom E1M1           |
-
----
-
-## Hardcoded Notes (alternative)
-
-If you don't want to use the tempo/divider system, you can return raw tuples directly:
+### Raw tuples (no helper)
 
 ```python
 def _build_mysong():
     return [
-        (440,  200, 20),   # A4 for 200ms, 20ms gap
-        (494,  200, 20),   # B4
-        (523,  400, 40),   # C5 held longer
-        (0,    200,  0),   # rest 200ms
+        (440, 200, 20),   # A4, 200ms note, 20ms gap
+        (494, 200, 20),   # B4
+        (523, 400, 40),   # C5 held longer
+        (0,   200,  0),   # rest 200ms
     ]
 ```
-
-Format: `(frequency_hz, play_duration_ms, rest_duration_ms)`
-- `frequency_hz`: 0 = rest, otherwise any value from the note map above
-- `play_duration_ms`: how long the note sounds
-- `rest_duration_ms`: silence after the note before the next one starts
 
 ---
 
-## Example — Full Song
+## Timing limits
 
-```python
-def _build_ode_to_joy():
-    raw = [
-        ("E4",4),("E4",4),("F4",4),("G4",4),
-        ("G4",4),("F4",4),("E4",4),("D4",4),
-        ("C4",4),("C4",4),("D4",4),("E4",4),
-        ("E4",-4),("D4",8),("D4",2),
-        ("E4",4),("E4",4),("F4",4),("G4",4),
-        ("G4",4),("F4",4),("E4",4),("D4",4),
-        ("C4",4),("C4",4),("D4",4),("E4",4),
-        ("D4",-4),("C4",8),("C4",2),
-    ]
-    return _song(120, raw, N)
-```
+Both buzzer tracks are driven from a single thread with a merged event timeline — no inter-thread drift. Absolute wall-clock timing self-corrects sleep inaccuracy between notes.
+
+At 150 BPM:
+| Note | Duration | Works? |
+|------|----------|--------|
+| 8th | 200ms | ✓ |
+| 16th | 100ms | ✓ |
+| 32nd | 50ms | ✓ |
+| 64th | 25ms | marginal |
 
 ---
 
 ## Tips
 
-- Notes below E2 (82 Hz) may not be audible on small piezos
-- Notes above A6 (1760 Hz) get very shrill
-- Sweet spot for melody is C4–C6
-- Doom uses very low notes (E2 range) for its characteristic sound — may be quiet on small buzzers
-- The 25ms silence between notes (from the cycle-change guard) adds slight latency per note, so very fast songs (32nd notes at high tempo) may blur together
-- If a song sounds too slow, increase the tempo value; each 10 BPM increment is roughly proportional
+- Sweet spot for melody is C4–C6 (262–1047 Hz) — buzzers get harsh below C4 and shrill above C6
+- Increase `gap` (try 0.1–0.25) if playback sounds harsh or buzzy
+- Short punchy songs work better than long melodic ones on a piezo
+- Use `DEBUG_MIDI` to inspect what notes are being assigned to each buzzer before playing
+- If a MIDI sounds wrong, the track selection heuristic may be picking the wrong tracks — use `MELODY_PROG` / `BASS_PROG` to specify explicitly
