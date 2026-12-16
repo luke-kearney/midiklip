@@ -32,7 +32,6 @@ klippy/extras/
 └── midiklip.py      # [midiklip] multi-voice MIDI playback across buzzers
 experimental/        # alternative scheduler, not yet proven on hardware
 midiklip.py          # standalone MIDI → song tuple converter
-midi/                # sample MIDI files
 tools/moonstat/      # terminal UI for Moonraker/MCU bus stats
 ```
 
@@ -62,7 +61,7 @@ In the PR, say what you tested on: MCU board, host (Pi model etc.), number of vo
 
 ### Adding songs
 
-- MIDI files in `midi/` should be ones you have the right to share (public domain, your own arrangement, or an explicit free licence). Say where a file came from in the PR.
+- Don't commit MIDI files of copyrighted music. A sample MIDI is only accepted if it is public domain, your own arrangement, or under an explicit free licence; say where it came from in the PR.
 - Built-in songs in `buzzer.py` should be short; the `_song()` helper is documented in the README.
 
 ---
