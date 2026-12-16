@@ -2,6 +2,14 @@
 
 Klipper extras for playing music through passive PWM buzzers on a 3D printer. Supports single buzzer beeps and built-in songs, or multi-voice MIDI ensemble playback across any number of buzzers, each assigned a MIDI program/track, playing simultaneously and in sync.
 
+> ⚠️ **Use at your own risk.** midiklip is a hobby project provided as is,
+> with no warranty and no guarantee of support. It runs inside Klipper and
+> schedules commands on your printer's MCU: a timing fault can trigger an MCU
+> shutdown (for example `Timer too close`), which stops the printer and ends
+> any print in progress. Test songs while the printer is idle before using
+> them during a print. The author accepts no responsibility for failed
+> prints, damage to hardware, or any other loss. See [LICENSE](LICENSE).
+
 ---
 
 ## Hardware
@@ -19,22 +27,6 @@ cp klippy/extras/midiklip.py ~/klipper/klippy/extras/
 ```
 
 Add config to `printer.cfg` and restart Klipper.
-
-### v2 (experimental, alongside)
-
-`buzzer2.py` / `midiklip2.py` are an alongside variant using a rolling
-lookahead scheduler instead of per-note real-time pacing — meant to fix
-fast (8th/16th note) playback breaking when `schedule_offset` is raised
-to survive host CPU load. They use distinct `_V2`-suffixed commands and
-`[buzzer2 ...]` / `[midiklip2]` config sections, so both versions can be
-installed and tested side by side without colliding. See the header
-comment in `buzzer2.py` for the tradeoffs (more MCU commands, and
-`STOP_MIDI_V2` latency bounded by the `window` setting instead of instant).
-
-```bash
-cp klippy/extras/buzzer2.py ~/klipper/klippy/extras/
-cp klippy/extras/midiklip2.py ~/klipper/klippy/extras/
-```
 
 ---
 
@@ -301,3 +293,22 @@ At 150 BPM:
 - Short punchy songs work better than long melodic ones on a piezo
 - Use `DEBUG_MIDI` to inspect what notes are being assigned to each buzzer before playing
 - If a MIDI sounds wrong or a voice is silent, use `DEBUG_MIDI` to see which program numbers are present in the file and adjust each voice's `program` in config to match
+
+---
+
+## Experimental
+
+An alternative scheduler that aims to fix fast notes breaking up during
+prints lives in [`experimental/`](experimental/). It is untested on real
+hardware; see its README before trying it.
+
+---
+
+## Contributing
+
+Bug reports, hardware reports, songs and pull requests are welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[GNU GPLv3](LICENSE) © Luke Kearney, the same licence as Klipper. Provided as is, without warranty of any kind.

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026  Luke Kearney
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 MIDI → Klipper buzzer note tuple converter
 Usage: python midi_to_klipper.py yourfile.mid

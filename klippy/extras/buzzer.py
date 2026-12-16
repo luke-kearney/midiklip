@@ -1,4 +1,10 @@
 # buzzer.py - Klipper extra for PWM buzzer with song playback and MIDI support
+#
+# Copyright (C) 2026  Luke Kearney
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Place in ~/klipper/klippy/extras/buzzer.py
 #
 # Single buzzer config:

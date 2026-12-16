@@ -1,4 +1,10 @@
 # midiklip.py - Klipper extra for N-voice buzzer MIDI ensemble
+#
+# Copyright (C) 2026  Luke Kearney
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Place in ~/klipper/klippy/extras/midiklip.py
 #
 # Config: define any number of [buzzer name] sections (see buzzer.py),

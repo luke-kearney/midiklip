@@ -1,6 +1,12 @@
 # buzzer2.py - Klipper extra for PWM buzzer with song playback and MIDI
 # support, using a rolling lookahead scheduler instead of buzzer.py's
 # real-time per-note pacing.
+#
+# Copyright (C) 2026  Luke Kearney
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Place in ~/klipper/klippy/extras/buzzer2.py
 #
 # This is an alongside variant of buzzer.py for A/B testing. It uses

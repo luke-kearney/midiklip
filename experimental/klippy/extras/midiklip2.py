@@ -1,5 +1,11 @@
 # midiklip2.py - Klipper extra for N-voice buzzer MIDI ensemble, using a
 # rolling lookahead scheduler instead of midiklip.py's real-time pacing.
+#
+# Copyright (C) 2026  Luke Kearney
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Place in ~/klipper/klippy/extras/midiklip2.py
 #
 # Alongside variant of midiklip.py for A/B testing — pairs with buzzer2.py

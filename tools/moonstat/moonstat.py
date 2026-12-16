@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026  Luke Kearney
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 moonstat - a terminal UI for watching Moonraker/Klipper MCU bus stats,
 temperatures, and motor status, plus a gcode console, in the spirit of
