@@ -211,6 +211,17 @@ Note: G-code and audio timing run independently. They stay close for short chore
 
 Songs can be hardcoded directly in `buzzer.py` as Python functions returning a list of `(freq_hz, play_ms, rest_ms)` tuples.
 
+To turn a MIDI file into a built-in song, run the converter on your computer
+(needs `pip install mido`) and paste its output into `buzzer.py`:
+
+```bash
+python tools/midi2song.py mysong.mid
+```
+
+It picks one track, snaps note lengths to standard dividers and prints a
+`_build_<name>()` function using the `_song()` helper below. Notes outside
+the `N` table are reported so you can transpose.
+
 ### Using the _song() helper
 
 ```python

@@ -28,4 +28,4 @@ jobs:
           python-version: "3.12"
 
       - name: Compile all Python files
-        run: python -m compileall -q klippy experimental tools midiklip.py
+        run: python -m compileall -q klippy experimental tools

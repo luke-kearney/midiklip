@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
 MIDI → Klipper buzzer note tuple converter
-Usage: python midi_to_klipper.py yourfile.mid
+Usage: python tools/midi2song.py yourfile.mid
 
 Outputs a _build_<songname>() function ready to paste into your Klipper extras script.
 Requires: pip install mido
@@ -252,7 +252,7 @@ def convert(midi_path):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python midi_to_klipper.py <file.mid>")
+        print("Usage: python tools/midi2song.py <file.mid>")
         sys.exit(1)
     try:
         import mido

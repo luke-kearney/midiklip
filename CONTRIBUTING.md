@@ -31,7 +31,7 @@ klippy/extras/
 ├── buzzer.py        # [buzzer] pin driver, BEEP / PLAY_SONG, built-in songs
 └── midiklip.py      # [midiklip] multi-voice MIDI playback across buzzers
 experimental/        # alternative scheduler, not yet proven on hardware
-midiklip.py          # standalone MIDI → song tuple converter
+tools/midi2song.py   # MIDI → built-in song converter for buzzer.py
 tools/moonstat/      # terminal UI for Moonraker/MCU bus stats
 ```
 
@@ -119,6 +119,6 @@ Before submitting, check:
 - [ ] New config options have sensible defaults and `minval` / `maxval`
 - [ ] Existing `printer.cfg` files still work, or the PR says what changes
 - [ ] README and the file's header comment updated for new options or commands
-- [ ] `python -m compileall klippy experimental tools midiklip.py` passes (CI runs this)
+- [ ] `python -m compileall klippy experimental tools` passes (CI runs this)
 
 By contributing, you agree that your contributions are licensed under the [GNU GPLv3](LICENSE), the same licence as Klipper. New `.py` files should start with the same copyright and `SPDX-License-Identifier: GPL-3.0-or-later` header as the existing ones.
