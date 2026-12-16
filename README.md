@@ -10,6 +10,10 @@ Klipper extras for playing music through passive PWM buzzers on a 3D printer. Su
 > them during a print. The author accepts no responsibility for failed
 > prints, damage to hardware, or any other loss. See [LICENSE](LICENSE).
 
+**Status:** Maintained, not actively developed. It's been running on my
+printer for six months and does what I need. Bug reports and PRs are
+welcome; new features depend on interest.
+
 ---
 
 ## Hardware
